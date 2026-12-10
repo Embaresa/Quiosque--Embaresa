@@ -879,12 +879,15 @@ function confirmOp(){
   // "Agora não" segue para o que ia fazer — avalMensal deixa de a pedir (feita, ou adiada até amanhã).
   // 04-11: ela — «o Hugo ainda não fez» → fazia tudo como «⏸ Registar paragem» (Organização & Movimentação), que ficava de fora.
   // A paragem começada no ecrã principal passa a pedir a avaliação; as pausas a meio de um trabalho (jobaction) continuam livres.
+  // 04-11: o resultado da avaliação, nos dias que ela definiu, uma só vez (ver resultadoPorLer).
+  // 04-12: ela — «só fazem a autoavaliação depois de ler a avaliação» → o resultado aparece ANTES da autoavaliação.
+  if(!['jobaction','fechof2'].includes(state.intent)){ const rs=resultadoPorLer(op); if(rs){ state.op=op; state._rs=rs; state.view='resultado'; render(); return; } }
   if(!['contagem','stock','transp','fechof2','jobaction','avalmes'].includes(state.intent) || (janelaAval() && !['jobaction','avalmes','fechof2'].includes(state.intent))){ const am=avalMensal(op);
     if(am){ state.op=op; state._ac={ mes:am.mes, pref:am.pref, teste:am.teste, modo:/rich[aá]u/i.test(String(op.nome||''))?null:'auto', colab:null, sel:{}, com:'', voltar:true }; state.view='avalchefia'; render();
-      loadChefiaNuvem().then(()=>{ if(state.view==='avalchefia' && state.op===op && state._ac && state._ac.voltar && !avalMensal(op)) continuarDepoisAval(false); });   // 03-11: já a fez noutro aparelho
+      loadChefiaNuvem().then(()=>{ if(state.view!=='avalchefia' || state.op!==op || !state._ac || !state._ac.voltar) return;
+        const rs=!Object.keys(state._ac.sel||{}).length && resultadoPorLer(op); if(rs){ state._ac=null; state._rs=rs; state.view='resultado'; render(); return; }   // 04-12: o resultado só chegou agora da nuvem
+        if(!avalMensal(op)) continuarDepoisAval(false); });   // 03-11: já a fez noutro aparelho
       return; } }
-  // 04-11: o resultado da avaliação, no dia que ela definiu, uma só vez (ver resultadoPorLer)
-  if(!['jobaction','avalmes','fechof2'].includes(state.intent)){ const rs=resultadoPorLer(op); if(rs){ state.op=op; state._rs=rs; state.view='resultado'; render(); return; } }
   if(!state._avisoOk && dstr(nowTs())<=AVISO_ATE && !['pert','contagem','stock','transp','fechof2','avalmes'].includes(state.intent)){ state.view='aviso'; return render(); }
   state._avisoOk=false;
   state.op=op; state.area=areaUnidades(op); state.allowedArt=artigosDaArea();
@@ -1188,7 +1191,7 @@ function isEstr(s){ return /^S\d{4}-\d{6}$/i.test(String(s||'').trim()); }
 // 21-10: ela — "as estruturas KC dão para todos" → no KC 390 a estrutura soldada é a mesma para Upper/Lower Esq/Dir: guarda-se num
 // grupo só (V1 com V1, V2 com V2), como a Semi Asa (Esq e Dir).
 function artEstrutura(art){ const a=String(art||'').trim();
-  if(/^Praetor-Semi Asa (Esq|Dir) V2$/i.test(a)) return 'Praetor-Semi Asa Dir V2';
+  if(/^Praetor-Semi Asa (Esq|Dir) V2$/i.test(a)) return 'Praetor-Semi Asa Dir V2'; if(/^Praetor-Semi Asa (Esq|Dir) V3$/i.test(a)) return 'Praetor-Semi Asa Dir V3';
   if(/^KC 390-(Upper|Lower) (Esq|Dir)$/i.test(a)) return 'KC 390-Lower Dir';
   if(/^KC 390-(Upper|Lower) (Esq|Dir) V2$/i.test(a)) return 'KC 390-Lower Dir V2';
   return a; }
@@ -1756,17 +1759,23 @@ function resultadoPorLer(op){ if(!op||op.admin||!op.nome) return null; const hoj
     if(String(r.Colaborador)!==op.nome) return;
     if(av==='Mensagem'){ if(!msg[m]||String(r.DataHora)>String(msg[m].DataHora)) msg[m]=r; }
     else if(av==='Lido') lido[m]=1; });
-  const ms=Object.keys(msg).filter(m=>{ const d=ab[m]?String(ab[m].Comentario||'').slice(0,10):''; return d && d<=hoje && !lido[m] && String(msg[m].Comentario||'').trim(); }).sort().reverse();
+  const ms=Object.keys(msg).filter(m=>{ const p=ab[m]?abreRes(ab[m].Comentario):{de:''}; return p.de && p.de<=hoje && (!p.ate || hoje<=p.ate) && !lido[m] && String(msg[m].Comentario||'').trim(); }).sort();   // 04-12: ela — «mostra os dois meses»: o mais antigo primeiro (outubro, depois novembro), cada um uma vez
   return ms.length?{ mes:ms[0], texto:String(msg[ms[0]].Comentario).replace(/\r/g,'') }:null; }
+// 04-12: a abertura passa a ter início e fim («2026-12-07 a 2026-12-10»; ela: «do dia 7 ao dia 10»). Uma data sozinha o Excel
+// transforma num número (46363) e o resultado nunca abria — por isso aceita também esse número (data do Excel).
+function abreRes(c){ c=String(c==null?'':c).trim();
+  if(/^\d{5}(\.\d+)?$/.test(c)) return { de:new Date(Math.round((Number(c)-25569)*864e5)).toISOString().slice(0,10), ate:'' };
+  const m=c.match(/\d{4}-\d{2}-\d{2}/g)||[]; return { de:m[0]||'', ate:m[1]||'' }; }
 (function(){ try{ const s=document.createElement('style'); s.textContent='@media print{ body:has(.resaval){ display:none !important } } .resaval{ -webkit-user-select:none; user-select:none; -webkit-touch-callout:none }'; document.head.append(s); }catch(e){}
   document.addEventListener('keydown',e=>{ if(state.view==='resultado' && (e.ctrlKey||e.metaKey) && /^[pcsa]$/i.test(e.key)){ e.preventDefault(); toast('Não é possível imprimir nem copiar. Se quiseres uma cópia, pede à chefia.','warn'); } }, true); })();
 function renderResultadoAval(w){ const rs=state._rs, op=state.op; if(!rs||!op){ state.view='board'; return render(); }
+  if(!rs._t0) rs._t0=Date.now();   // 09-12-2026 — ela: grava quanto tempo o texto ficou aberto (antes so ficava a hora do «Li»)
   const MESES=['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'], [y,m]=rs.mes.split('-').map(Number);
   w.append(el('p',{class:'lbl',style:'font-size:24px;color:#26c9e2;margin-top:6px'},'📬 O resultado da tua avaliação — '+MESES[m-1]+' de '+y));
   w.append(el('div',{class:'flag',style:'border-color:#7c3aed;color:#ddd6fe;background:#1e1536;font-size:16px;line-height:1.4'},'🔒 Este resultado é só para ti e só aparece esta vez. Não pode ser impresso, copiado nem partilhado. Se quiseres uma cópia, pede à chefia.'));
   w.append(el('div',{class:'resaval',oncontextmenu:e=>{ e.preventDefault(); },oncopy:e=>{ e.preventDefault(); },ondragstart:e=>{ e.preventDefault(); },style:'white-space:pre-wrap;background:var(--card,#122230);border:1px solid var(--line);border-radius:12px;padding:16px 18px;font-size:18px;line-height:1.5;margin:10px 0'},rs.texto));
   w.append(el('div',{class:'flag',style:'border-color:#1f7a57;color:#bbf7d0;background:#0f3b2c;font-size:18px;line-height:1.4'},'💬 Se quiseres falar mais sobre a tua avaliação, fala com a chefia.'));
-  w.append(el('button',{class:'big ok',style:'margin-top:10px',onclick:()=>{ const q=loadChQ(); q.push({ ID:'CH-'+Date.now()+'-V', Mes:rs.mes, Avaliador:'Lido', Colaborador:op.nome, Competencia:'(mensagem)', Nota:'0', Comentario:'leu o resultado no quiosque', DataHora:new Date().toISOString(), Dispositivo:deviceName() });
+  w.append(el('button',{class:'big ok',style:'margin-top:10px',onclick:()=>{ const q=loadChQ(); q.push({ ID:'CH-'+Date.now()+'-V', Mes:rs.mes, Avaliador:'Lido', Colaborador:op.nome, Competencia:'(mensagem)', Nota:'0', Comentario:'leu o resultado no quiosque · aberto '+Math.max(0,Math.round((Date.now()-(rs._t0||Date.now()))/1000))+' s', DataHora:new Date().toISOString(), Dispositivo:deviceName() });
       saveChQ(q); syncChefia(); state._rs=null; state.pendingOp=op; confirmOp(); }},'✅  Li — continuar'));
   w.append(el('p',{class:'muted',style:'text-align:center;margin-top:6px'},'Depois de tocares em «Li» este resultado não volta a aparecer.')); }
 function btnSairAval(){ return el('button',{class:'big ghost',style:'margin-top:8px',onclick:()=>{ state._ac=null; state.op=null; state.pendingOp=null; state.pinbuf=''; state.view='board'; render(); }},'‹  Sair sem começar o trabalho'); }
