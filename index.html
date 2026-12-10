@@ -2040,7 +2040,7 @@ function tarefasDoQuadro(areaId){ const vt=quadroVeTestes(), q=((state.cfg&&stat
 // 21-10-2026: ela — "os transportes saem automáticos do plano de entregas". Na área Transportes, as caixas com entrega pedida para
 // hoje (e as atrasadas dos últimos 14 dias, ainda não entregues) aparecem sozinhas; tocar → PIN → o transporte abre com elas na carga.
 function entregasDoQuadro(){ const hoje=dstr(nowTs()), lim=dstr(nowTs()-14*864e5), emTr=new Set();
-  (state.jobs||[]).forEach(j=>{ if(j.transp && j.status!=='done') (j.transp.caixas||[]).forEach(c=>{ if(c.serie) emTr.add(String(c.serie).toUpperCase()); }); });
+  (state.jobs||[]).forEach(j=>{ if(j.transp && j.status!=='done') trTodasCaixas(j.transp).forEach(c=>{ if(c.serie) emTr.add(String(c.serie).toUpperCase()); }); });
   return (state.enc||[]).filter(e=>e.entrega && e.entrega<=hoje && e.entrega>=lim && !/entregue|embalada/i.test(e.estado||'')).sort((a,b)=>String(a.entrega).localeCompare(String(b.entrega)))
     .map(e=>({ id:'ENT-'+e.serie, dia:e.entrega, area:'log', artigo:e.artigo, serie:e.serie, operacao:'🚚 Entregar à ANN'+(e.po?' · PO '+e.po+(e.pos?'/'+e.pos:''):''), turno:'', _entrega:true,
       _vem:e.entrega<hoje?e.entrega:undefined, _emTr:emTr.has(String(e.serie).toUpperCase()) })); }
@@ -2133,7 +2133,7 @@ function quemNaTarefa(t){
   const s=String(t.serie||'').trim().toUpperCase(); if(!s) return ''; const n=new Set();
   const nOp=v=>String(v||'').toLowerCase().replace(/\s+/g,''), mOp=a=>!a||!t.operacao||t._entrega||nOp(a)===nOp(t.operacao);   // 27-10: a mesma caixa noutra operação não conta (EM2623 no embalamento aparecia «a trabalhar agora» na soldadura e montagem já feitas)
   (state.jobs||[]).forEach(j=>{ if(j.status==='done') return; if(!mOp(j.operacao)) return;
-    const tem=t._entrega?(j.transp&&(j.transp.caixas||[]).some(c=>String(c.serie||'').toUpperCase()===s)):(j.series||[]).some(x=>String(x).trim().toUpperCase()===s);
+    const tem=t._entrega?(j.transp&&trTodasCaixas(j.transp).some(c=>String(c.serie||'').toUpperCase()===s)):(j.series||[]).some(x=>String(x).trim().toUpperCase()===s);
     if(tem) jobWorkersAtivos(j).forEach(w=>{ if(w.opCurto) n.add(w.opCurto); }); });
   (state._outros||[]).forEach(o=>{ if(String(o.series||'').toUpperCase().split(/[\s,;·]+/).includes(s) && mOp(o.op)) String(o.quem||'').split(/\s*,\s*/).forEach(q=>{ if(q && q!=='—') n.add(q); }); });
   return [...n].join(', '); }
@@ -3353,7 +3353,7 @@ function guardarFilaFechos(a){ try{ localStorage.setItem('q_trab_fila_fecho', JS
 // ninguém mais via os fechos e os trabalhos reapareciam para sempre.
 var _trabSig = {};
 function trabAssinatura(j, estado){
-  return [estado, j.dia||'', j.artigo||'', j.operacao||'', (j.series||[]).join('·'), (j.transp?(j.transp.caixas||[]).map(c=>c.serie||'').join('·'):''),
+  return [estado, j.dia||'', j.artigo||'', j.operacao||'', (j.series||[]).join('·'), (j.transp?trTodasCaixas(j.transp).map(c=>c.serie||'').join('·'):''),
           (j.workers||[]).map(w=>(w.opCurto||'')+':'+(w.endTs?'fim':(w.status||''))).join(',')].join('|');
 }
 function trabRec(j, estado){
@@ -3362,7 +3362,7 @@ function trabRec(j, estado){
   return { ID:deviceName()+'|'+j.id, Dispositivo:deviceName(), JobID:String(j.id), Data:j.dia||dstr(nowTs()),
     Programa:j.programa||'', Artigo:j.artigo||'', Operacao:j.operacao||'', Unidade:j.unidade||'',
     Series:(j.modo==='Stock'?'STOCK · ':'')+(j.series||[]).join(' · ')   // o modo não tem coluna própria; vai no prefixo
-      +(j.transp?(j.transp.caixas||[]).filter(c=>c.serie).map(c=>' · '+c.serie).join(''):''),   // 21-10: no transporte, as caixas que leva (o plano do dia mostra quem as leva)
+      +(j.transp?trTodasCaixas(j.transp).filter(c=>c.serie).map(c=>' · '+c.serie).join(''):''),   // 21-10: no transporte, as caixas que leva (o plano do dia mostra quem as leva)
     Operadores:nomes, Pins:pins, Estado:estado, DataHoraRegisto:new Date().toLocaleString('pt-PT') };
 }
 async function pushTrabAberto(j, estado, forcar){
@@ -3593,6 +3593,49 @@ function trHM(ms){ const m=Math.round((ms||0)/60000); const h=Math.floor(m/60); 
 function trMeuWorker(j){ return state.op ? (j.workers||[]).find(w=>String(w.pin)===String(state.op.pin) && !w.endTs) : null; }
 function trUid(){ return 'c'+Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
 function trNovaCaixa(o){ return Object.assign({ uid:trUid(), estado:'', danoDesc:'', fotos:{}, danos:[] }, o); }
+/* ---- 2 destinos no mesmo transporte (10-12-2026) ----
+   Ela: «no mesmo transporte podem ir caixas para os metálicos e para os compósitos e descarrega primeiro num sítio e depois
+   no outro». São duas empresas (dois NIF) → duas guias, dois recetores, duas esperas → DOIS relatórios, um por destino.
+   Na carga cada caixa diz para onde vai (c.dest); há uma guia por destino (t.guia = 1.º, t.guia2 = 2.º). Ao partir separa-se:
+   t.caixas = as da paragem em curso, t.pend = {caixas, guia} da 2.ª. A 1.ª paragem faz-se inteira (portaria → descarga →
+   receção assinada → relatório 1) e o transporte continua para a 2.ª com o que resta (relatório 2). Um só trabalho/registo
+   de tempo; cada espera vai como paragem própria. t.etapas = resumo das paragens já feitas. */
+function trDoisDest(t){ return !!(t && t.doisDest); }
+function trAntesDePartir(t){ return !(t && t.ts && t.ts.partida); }
+function trGuia2(t){ if(!t.guia2) t.guia2={numero:'',codigoAT:''}; return t.guia2; }
+function trGuiaAtiva(t){ return (trDoisDest(t) && trAntesDePartir(t) && state._trGuiaQual===1) ? trGuia2(t) : t.guia; }
+function trDestPorId(id){ const ds=trGuiaCfg().destinatarios; return ds.find(d=>d.id===id)||ds[0]; }
+function trDestNome(d){ return String((d&&(d.curto||d.nome))||'').replace(/^ANN\s+/i,'').replace(/\s*\(.*\)\s*$/,'') || 'ANN'; }
+function trDestCx(t,c){ return c.dest || trDestinatario(t,0).id; }
+function trTodasCaixas(t){ return ((t&&t.caixas)||[]).concat((t&&t.pend&&t.pend.caixas)||[]); }
+function trCaixasDaGuia(t){ if(!trDoisDest(t) || !trAntesDePartir(t)) return t.caixas; const id=trDestinatario(t).id; return t.caixas.filter(c=>trDestCx(t,c)===id); }
+function trNCx(lista){ return (lista||[]).reduce((s,c)=>s+(c.tipo==='lote'?(c.qtd||0):1),0); }
+function trSetDoisDest(j,v){ const t=j.transp; if(t.ts.partida) return;
+  t.doisDest=!!v; state._trGuiaQual=0;
+  if(v){ const d1=trDestinatario(t,0); if(!t.guia.dest) t.guia.dest=d1.id; t.caixas.forEach(c=>{ if(!c.dest) c.dest=d1.id; }); }
+  save(); render(); }
+function trSetDestCx(j,uid,id){ const t=j.transp; if(t.ts.partida) return; const c=t.caixas.find(x=>x.uid===uid); if(c){ c.dest=id; save(); render(); } }
+function trTrocarOrdem(j){ const t=j.transp; if(t.ts.partida) return;
+  const d1=trDestinatario(t,0), d2=trDestinatario(t,1);
+  t.caixas.forEach(c=>{ c.dest=trDestCx(t,c); });   // fixar o destino de cada caixa antes de trocar a ordem
+  const g1=t.guia, g2=trGuia2(t), ini=g1.inicioTs;
+  t.guia=Object.assign({},g2,{dest:d2.id,inicioTs:ini}); t.guia2=Object.assign({},g1,{dest:d1.id}); delete t.guia2.inicioTs;
+  state._trGuiaQual=0; save(); render(); }
+// fim da 1.ª paragem: o relatório dela já está na fila; o transporte segue para a 2.ª com as caixas que restam
+function trSeguirParaSegundo(j,info){ const t=j.transp;
+  (t.etapas=t.etapas||[]).push({ dest:info.dest.id, destNome:trDestNome(info.dest), relId:t.relId, nCx:info.nCx, nDano:info.nDano, esp:info.esp,
+    guia:info.guia, recetor:info.recetor, chegada:t.ts.chegada||null, descarga:t.ts.descarga||null, fim:t.ts.fim });
+  // as assinaturas desta paragem já estão no relatório 1 — a 2.ª não as pode herdar
+  ['ann','mot'].forEach(k=>{ delete _trSig[j.id+'|sig|'+k]; trDel('mini',j.id+'|sig|'+k).catch(()=>{}); });
+  const fimP=t.ts.fim;
+  t.caixas=t.pend.caixas; t.guia=t.pend.guia; t.pend=null; t.etapa=2; t.relId=(t.relIdBase||t.relId)+'-2';
+  t.ts.partida=fimP; t.ts.chegada=null; t.ts.descarga=null; t.ts.fim=null;
+  t.gps={}; t.checklist={}; t.observacoes=''; t.recetor={nome:'',email:'',recusou:false,motivo:''}; t.assinado={ann:false,mot:false}; t.esperaRegistada=false;
+  t.fase='viagem'; save(); pushTrabAberto(j,'aberto');
+  state._trAEnviar=false; state._trErros=[]; render(); window.scrollTo(0,0);
+  trProcessarFila();
+  toast('Relatório de '+trDestNome(info.dest)+' guardado — segue para '+trDestNome(trDestinatario(t)),'ok');
+}
 
 /* ---- IndexedDB: fotos (media), miniaturas e assinaturas (mini), relatórios por enviar (fila) ---- */
 let _trDb=null;
@@ -3661,10 +3704,15 @@ function trCancelar(j){
 /* ---- validação e fases ---- */
 function trErrosFase(j,fase){
   const t=j.transp; const e=[];
-  if(fase==='carga'){ if(!t.caixas.length) e.push('Escolhe as caixas que vão no camião.'); }
-  if(fase==='guia'){ const gn=String(t.guia.numero||'').trim(), ga=String(t.guia.codigoAT||'').trim();
-    if(!gn && !ga) e.push('Escreve o nº da guia ou o código AT — a guia tem de estar feita antes de partir.');
-    else if((gn && !trGuiaValida(gn)) || (ga && !trGuiaValida(ga))) e.push('O que está no campo da guia não parece um nº nem um código AT. Copia-o do painel azul do Portal.'); }
+  const dois=trDoisDest(t) && trAntesDePartir(t);
+  if(fase==='carga'){ if(!t.caixas.length) e.push('Escolhe as caixas que vão no camião.');
+    else if(dois){ [trDestinatario(t,0),trDestinatario(t,1)].forEach(d=>{ if(!t.caixas.some(c=>trDestCx(t,c)===d.id)) e.push('Nenhuma caixa vai para '+trDestNome(d)+'. Marca o destino de cada caixa — ou, se só vais a um sítio, escolhe «1 destino».'); }); } }
+  if(fase==='guia'){
+    const gs=dois ? [[t.guia,' de '+trDestNome(trDestinatario(t,0))],[trGuia2(t),' de '+trDestNome(trDestinatario(t,1))]] : [[t.guia,'']];
+    gs.forEach(([g,qual])=>{ const gn=String(g.numero||'').trim(), ga=String(g.codigoAT||'').trim();
+      if(!gn && !ga) e.push('Escreve o nº da guia'+qual+' ou o código AT — a guia tem de estar feita antes de partir.');
+      else if((gn && !trGuiaValida(gn)) || (ga && !trGuiaValida(ga))) e.push('O que está no campo da guia'+qual+' não parece um nº nem um código AT. Copia-o do painel azul do Portal.'); });
+    if(dois){ const k=g=>String(g.numero||g.codigoAT||'').trim().toUpperCase(); if(k(t.guia) && k(t.guia)===k(trGuia2(t))) e.push('As duas guias têm o mesmo número — cada destino tem a sua guia.'); } }
   if(fase==='descarga'){
     t.caixas.forEach((c,i)=>{ const nm=(i+1)+'. '+trNomeCx(c);
       const falta=trSlots(c).filter(s=>!(c.fotos&&c.fotos[s.k])).map(s=>s.t); if(falta.length) e.push(nm+': falta a foto '+falta.join(', '));
@@ -3697,6 +3745,8 @@ function trPartir(j){
   const t=j.transp;
   const er=trErrosFase(j,'carga').concat(trErrosFase(j,'guia'));
   if(er.length){ state._trErros=er; render(); window.scrollTo(0,0); return; }
+  // 2 destinos: os dois destinatários tiram-se ANTES de marcar a partida (depois disso só há "o destino em curso")
+  const dd=(trDoisDest(t) && !t.ts.partida && !t.pend) ? [trDestinatario(t,0), trDestinatario(t,1)] : null;
   if(!t.ts.partida){
     const agora=nowTs(); t.ts.partida=agora;
     if(!t.stockRegistado){
@@ -3708,12 +3758,19 @@ function trPartir(j){
       saveStockQ(q); t.stockRegistado=true; syncStockQ();
     }
   }
-  state._trErros=[]; state._trPasso=null; t.fase='viagem'; save(); pushTrabAberto(j,'aberto'); window.scrollTo(0,0);
-  toast('Boa viagem — a saída para a ANN ficou registada no stock','ok');
+  if(dd){ const [d1,d2]=dd;
+    t.guia.dest=d1.id; trGuia2(t).dest=d2.id; t.guia2.inicioTs=t.guia.inicioTs;
+    t.caixas.forEach(c=>{ c.dest=c.dest||d1.id; });
+    t.relIdBase=t.relId; t.relId=t.relIdBase+'-1'; t.etapa=1; t.etapas=[]; t.ts.partidaEmbaresa=t.ts.partida;
+    t.pend={ caixas:t.caixas.filter(c=>c.dest===d2.id), guia:t.guia2 };
+    t.caixas=t.caixas.filter(c=>c.dest!==d2.id);
+  }
+  state._trErros=[]; state._trPasso=null; state._trGuiaQual=0; t.fase='viagem'; save(); pushTrabAberto(j,'aberto'); window.scrollTo(0,0);
+  toast(dd?('Boa viagem — 1.º destino: '+trDestNome(dd[0])+', depois '+trDestNome(dd[1])):'Boa viagem — a saída para a ANN ficou registada no stock','ok');
 }
 function trChegada(j){ const t=j.transp;
   // um toque sem querer aqui comeca a contar espera que nao existiu
-  if(!t.ts.chegada && !confirm('Chegaste agora à portaria da ANN?\n\nSão '+hhmm(nowTs())+'. A partir daqui começa a contar o tempo de espera.')) return;
+  if(!t.ts.chegada && !confirm('Chegaste agora à portaria da ANN'+(trDoisDest(t)?(' '+trDestNome(trDestinatario(t))):'')+'?\n\nSão'+hhmm(nowTs())+'. A partir daqui começa a contar o tempo de espera.')) return;
   if(!t.ts.chegada){ t.ts.chegada=nowTs(); trGps(j,'chegada'); } t.fase='portaria'; save(); window.scrollTo(0,0); toast('Chegada à portaria registada às '+hhmm(t.ts.chegada),'ok'); }
 function trComecarDescarga(j){
   const t=j.transp;
@@ -3910,11 +3967,15 @@ async function trGerarRelatorio(j){
   'footer{margin-top:22px;border-top:1px solid #dbe2ea;padding-top:8px;font-size:11px;color:#64748b}'+
   '@media(max-width:600px){.fotos,.tempos{grid-template-columns:1fr 1fr}.assin{grid-template-columns:1fr}.pag{padding:14px}}@media print{body{background:#fff}.pag{padding:0}}'+
   '</style></head><body><div class="pag">'+
-  '<header><div><h1>Relatório de Entrega na ANN</h1><div class="m">Embaresa PT · transporte e verificação das caixas na descarga · '+E(t.relId)+'</div></div>'+
+  '<header><div><h1>Relatório de Entrega na ANN'+(trDoisDest(t)?(' '+E(trDestNome(trDestinatario(t)))):'')+'</h1><div class="m">Embaresa PT · transporte e verificação das caixas na descarga · '+E(t.relId)+'</div></div>'+
   '<div class="estado '+(nDano?'dano':'ok')+'">'+(nDano?('⚠ '+nDano+' de '+t.caixas.length+' com dano'):('✓ '+nCx+' caixa(s) entregues sem danos'))+'</div></header>'+
   '<h2>Tempos</h2><div class="tempos"><div><small>Viagem</small><b>'+dur(t.ts.partida,t.ts.chegada)+'</b></div><div class="esp"><small>Espera na ANN</small><b>'+dur(t.ts.chegada,t.ts.descarga)+'</b></div>'+
   '<div><small>Descarga e receção</small><b>'+dur(t.ts.descarga,fim)+'</b></div><div><small>Total</small><b>'+dur(t.ts.inicio,fim)+'</b></div></div>'+
-  '<table>'+linha('Início do transporte (carga)',hora(t.ts.inicio))+linha('Partida da Embaresa',hora(t.ts.partida))+linha('Chegada à portaria da ANN',hora(t.ts.chegada))+linha('Início da descarga',hora(t.ts.descarga))+linha('Receção confirmada',hora(fim))+'</table>'+
+  '<table>'+(trDoisDest(t)?linha('Entrega',(t.etapa===2)
+      ? ('2 de 2 deste transporte — antes foi entregue em '+E(((t.etapas||[])[0]||{}).destNome||'—')+' ('+E(((t.etapas||[])[0]||{}).relId||'')+')')
+      : ('1 de 2 deste transporte — a seguir: '+E(t.pend&&t.pend.guia?trDestNome(trDestPorId(t.pend.guia.dest)):'—'))):'')+
+  linha('Início do transporte (carga)',hora(t.ts.inicio))+
+  ((trDoisDest(t)&&t.etapa===2)?(linha('Partida da Embaresa',hora(t.ts.partidaEmbaresa))+linha('Partida de '+E(((t.etapas||[])[0]||{}).destNome||'—'),hora(t.ts.partida))):linha('Partida da Embaresa',hora(t.ts.partida)))+linha('Chegada à portaria da ANN',hora(t.ts.chegada))+linha('Início da descarga',hora(t.ts.descarga))+linha('Receção confirmada',hora(fim))+'</table>'+
   '<h2>Dados da entrega</h2><table>'+linha('Data',dataPT(t.ts.inicio))+linha('Guia de transporte',guia)+(function(){ const d=trDestinatario(t); return linha('Destinatário da guia',E(d.nome)+(d.nif?(' · NIF '+E(d.nif)):'')); })()+linha('Motorista',E(motorista))+linha('Viatura',E(t.viatura||'—'))+
   linha('Local da chegada',gpsTxt(t.gps.chegada,t.gps.chegadaErro))+linha('Local da receção',gpsTxt(t.gps.rececao||t.gps.descarga,t.gps.rececaoErro))+
   linha('Recebido na ANN por',E(t.recetor.nome))+linha('Caixas',nCx+' caixa(s) em '+t.caixas.length+' linha(s)')+'</table>'+
@@ -3955,36 +4016,44 @@ async function trConcluir(j){
   const er=trErrosFase(j,'descarga').concat(trErrosFase(j,'rececao'));
   if(er.length){ state._trErros=er; render(); window.scrollTo(0,0); return; }
   const meu=trMeuWorker(j); if(!meu){ toast('Só o motorista deste transporte o pode concluir','err'); return; }
+  // 2 destinos: na 1.ª paragem o relatório sai e o transporte segue para a 2.ª (não se fecha o trabalho)
+  const seguir=trDoisDest(t) && t.pend && (t.pend.caixas||[]).length>0;
   state._trAEnviar=true; render();
   t.ts.fim=nowTs();
   let html=''; try{ html=await trGerarRelatorio(j); }catch(e){ state._trAEnviar=false; t.ts.fim=null; toast('Não consegui montar o relatório — tenta outra vez','err'); return; }
   const para=trDestinatarios(j); const nCx=trNCaixas(j); const nDano=t.caixas.filter(c=>c.estado==='dano').length; const esp=trEsperaMs(j);
   const d=new Date(t.ts.fim); const quem=trNorm(curto(meu.op)).replace(/[^a-z]/g,'');
   const dataPT=two(d.getDate())+'/'+two(d.getMonth()+1)+'/'+d.getFullYear();
+  const destA=trDestinatario(t); const nEt=trDoisDest(t)?(t.etapa||1):0;
   const item={ id:t.relId, para:para.join(';'),
-    assunto:'Entrega Embaresa na ANN · '+dataPT+' '+hhmm(t.ts.fim)+' · '+nCx+' caixa(s)'+(nDano?(' · '+nDano+' com dano'):' · sem danos')+' · espera '+trHM(esp),
+    assunto:'Entrega Embaresa na ANN'+(nEt?(' '+trDestNome(destA)+' ('+nEt+'/2)'):'')+' · '+dataPT+' '+hhmm(t.ts.fim)+' · '+nCx+' caixa(s)'+(nDano?(' · '+nDano+' com dano'):' · sem danos')+' · espera '+trHM(esp),
     corpo:'Relatório de entrega de caixas da Embaresa PT na ANN.\n\n'+
-      'Entrega: '+t.relId+'\nData: '+dataPT+'\nGuia de transporte: '+(t.guia.numero||t.guia.codigoAT||'—')+'\n'+
+      'Entrega: '+t.relId+'\nData: '+dataPT+'\n'+
+      (nEt?('Destino: '+destA.nome+' — entrega '+nEt+' de 2 deste transporte (há um relatório para cada destino)\n'):'')+
+      'Guia de transporte: '+(t.guia.numero||t.guia.codigoAT||'—')+'\n'+
       'Motorista: '+meu.op+(t.viatura?(' · Viatura '+t.viatura):'')+'\n'+
       'Partida: '+(t.ts.partida?hhmm(t.ts.partida):'—')+' · Chegada à portaria: '+(t.ts.chegada?hhmm(t.ts.chegada):'—')+' · Início da descarga: '+(t.ts.descarga?hhmm(t.ts.descarga):'—')+' · Receção: '+hhmm(t.ts.fim)+'\n'+
       'Espera na ANN: '+trHM(esp)+'\n'+
       'Caixas: '+nCx+(nDano?(' — '+nDano+' com dano assinalado na descarga'):' — todas sem danos')+'\n'+
       'Recebido por: '+t.recetor.nome+(t.recetor.recusou?(' (NÃO QUIS ASSINAR: '+t.recetor.motivo+')'):' — assinado')+'\n\n'+
       'O relatório completo, com as fotografias de cada caixa tiradas na descarga, segue em anexo.\n\nEmbaresa PT — Transportes',
-    nomeFicheiro:'Entrega_ANN_'+dstr(t.ts.fim)+'_'+two(d.getHours())+two(d.getMinutes())+'_'+quem+'.html', html, criadoEm:new Date().toISOString() };
+    nomeFicheiro:'Entrega_ANN_'+dstr(t.ts.fim)+'_'+two(d.getHours())+two(d.getMinutes())+'_'+quem+(nEt?('_'+trNorm(trDestNome(destA)).replace(/[^a-z]/g,'')):'')+'.html', html, criadoEm:new Date().toISOString() };
   let guardado=false; try{ await trPut('fila',item); guardado=true; }catch(e){}
   let enviado=false;
   if(!guardado){ enviado=await trEnviarViaFluxo(item);
     if(!enviado){ state._trAEnviar=false; t.ts.fim=null; render(); alert('O tablet não conseguiu guardar nem enviar o relatório (sem espaço?).\n\nNão feches o transporte — tenta outra vez.'); return; } }
-  // fechar o transporte: o registo leva o tempo total MENOS a espera (que já foi como paragem)
-  meu.endTs=t.ts.fim; meu.status='done'; j.qty=nCx; j.terminadoPor=meu.op;
-  j.comentario=('ANN · guia '+(t.guia.numero||t.guia.codigoAT)+' · '+nCx+' cx'+(nDano?(' · '+nDano+' c/ dano'):'')+' · espera '+trHM(esp)+' · '+t.relId).slice(0,250);
+  if(seguir){ trSeguirParaSegundo(j,{ dest:destA, nCx, nDano, esp, guia:(t.guia.numero||t.guia.codigoAT||''), recetor:t.recetor.nome }); return; }
+  // fechar o transporte: o registo leva o tempo total MENOS a espera (que já foi como paragem). Com 2 destinos, soma as duas paragens.
+  const ant=t.etapas||[]; const nTot=nCx+ant.reduce((s,e)=>s+(e.nCx||0),0), dTot=nDano+ant.reduce((s,e)=>s+(e.nDano||0),0), espTot=esp+ant.reduce((s,e)=>s+(e.esp||0),0);
+  const guias=ant.map(e=>e.guia).concat([t.guia.numero||t.guia.codigoAT]).filter(Boolean).join(' + ');
+  meu.endTs=t.ts.fim; meu.status='done'; j.qty=nTot; j.terminadoPor=meu.op;
+  j.comentario=((ant.length?'ANN Met.+Comp. · guias ':'ANN · guia ')+guias+' · '+nTot+' cx'+(dTot?(' · '+dTot+' c/ dano'):'')+' · espera '+trHM(espTot)+' · '+(t.relIdBase||t.relId)).slice(0,250);
   enqueueRegisto(j, meu, true);
   if(!(j.workers||[]).some(w=>!w.endTs)){ j.status='done'; pushTrabAberto(j,'fechado'); }
   try{ const l=JSON.parse(localStorage.getItem('q_tr_recetores')||'[]').filter(x=>trNorm(x.nome)!==trNorm(t.recetor.nome));
     l.unshift({nome:String(t.recetor.nome).trim(), email:String(t.recetor.email||'').trim()}); localStorage.setItem('q_tr_recetores',JSON.stringify(l.slice(0,20))); }catch(e){}
   save();
-  state._trResultado={ relId:t.relId, para, nCx, nDano, espera:esp, enviado };
+  state._trResultado={ relId:t.relId, para, nCx:nTot, nDano:dTot, espera:espTot, enviado, nRel:ant.length+1 };
   state._trAEnviar=false; state._trErros=[]; state.view='trfeito'; render(); window.scrollTo(0,0);
   if(guardado){ const r=await trProcessarFila(); state._trResultado.enviado=r.enviados.indexOf(t.relId)!==-1; if(state.view==='trfeito') render(); }
   trApagarMedia(j.id);
@@ -4005,6 +4074,11 @@ function renderTransp(w,j){
     w.append(el('div',{class:'trcab'},
       el('div',{}, el('div',{class:'sub'},'Desde o início'), el('div',{class:'trtotal','data-ttotal':j.id}, fmtDur(trTotalMs(j)))),
       el('div',{class:'trhoras'}, trLinhaHora('Partida',t.ts.partida), trLinhaHora('Portaria',t.ts.chegada), trLinhaHora('Descarga',t.ts.descarga))));
+    if(trDoisDest(t) && t.ts.partida){ const dA=trDestinatario(t);
+      const txt = (t.etapa===2)
+        ? ('📍 2.º destino: '+trDestNome(dA)+' — '+trNCaixas(j)+' caixa(s) · já entregue em '+(((t.etapas||[])[0]||{}).destNome||'—'))
+        : ('📍 1.º destino: '+trDestNome(dA)+' — '+trNCaixas(j)+' caixa(s) · depois '+(t.pend&&t.pend.guia?trDestNome(trDestPorId(t.pend.guia.dest)):'—')+' com '+trNCx(t.pend&&t.pend.caixas));
+      w.append(el('div',{class:'flag',style:'border-color:#0b5cab;background:#eaf2fb;color:#0b3f74;font-weight:700'}, txt)); }
     if(t.ts.chegada) w.append(el('div',{class:'trespera'}, '⏳ Espera na ANN: ', el('b',{'data-tespera':j.id}, fmtDur(trEsperaMs(j))), t.ts.descarga?(' (até às '+hhmm(t.ts.descarga)+')'):' — a contar'));
     const iF=TR_FASES.findIndex(f=>f.k===fase);
     w.append(el('div',{class:'trfases'}, ...TR_FASES.map((f,i)=>el('span',{class:'trf'+(i===iF?' on':(i<iF?' feito':''))}, (i<iF?'✓ ':(i+1)+'. ')+f.t))));
@@ -4019,6 +4093,12 @@ function renderTransp(w,j){
 function trRenderCarga(w,j){
   const t=j.transp;
   w.append(el('p',{class:'lbl'},'1. Caixas que vão no camião'));
+  const dois=trDoisDest(t);
+  w.append(el('div',{class:'seg',style:'margin:0 0 12px'},
+    el('button',{class:'segbtn'+(dois?'':' on'),onclick:()=>trSetDoisDest(j,false)},'1 destino'),
+    el('button',{class:'segbtn'+(dois?' on':''),onclick:()=>trSetDoisDest(j,true)},'🔀 2 destinos (Metálicos + Compósitos)')));
+  if(dois) w.append(el('div',{class:'flag',style:'border-color:#0b5cab;background:#eaf2fb;color:#0b3f74'},
+    '🔀 Escolhe as caixas e, na lista de baixo, marca para onde vai cada uma. Há uma guia e um relatório para cada destino.'));
   const map=computeStock();
   let rows=[]; try{ rows=JSON.parse(localStorage.getItem(LS.stockmap)||'[]'); }catch(e){} rows=rows.concat(loadStockQ());
   const arts=Object.keys(map).filter(a=>!porQuantidade(progDoArtigo(a))).sort();
@@ -4049,9 +4129,16 @@ function trRenderCarga(w,j){
       el('button',{class:'big',onclick:()=>trAdicionarManual(j)},'Adicionar'));
   }
   w.append(el('div',{class:'chip',id:'trResumoCarga',style:'margin-top:14px'}, trNCaixas(j)+' caixa(s) escolhida(s)'));
+  if(dois && t.caixas.length){ const ds=[trDestinatario(t,0),trDestinatario(t,1)];
+    w.append(el('div',{class:'chip',style:'margin:6px 0 0 6px'}, ds.map(d=>trDestNome(d)+': '+trNCx(t.caixas.filter(c=>trDestCx(t,c)===d.id))).join(' · '))); }
   if(t.caixas.length){ const l2=el('div',{class:'list',style:'margin-top:8px'});
-    t.caixas.forEach(c=>l2.append(el('div',{class:'item'}, el('span',{class:'t'}, el('b',{},c.artigo), el('small',{}, c.tipo==='lote'?(c.qtd+' caixa(s)'):('série '+c.serie))),
-      el('button',{class:'rc',onclick:()=>trRemover(j,c.uid)},'Tirar')))); w.append(l2); }
+    const dsAll=trGuiaCfg().destinatarios;
+    t.caixas.forEach(c=>{ const it=el('div',{class:'item',style:dois?'flex-wrap:wrap;gap:8px':''}, el('span',{class:'t'}, el('b',{},c.artigo), el('small',{}, c.tipo==='lote'?(c.qtd+' caixa(s)'):('série '+c.serie))));
+      if(dois){ const dc=trDestCx(t,c); const sd=el('div',{style:'display:flex;gap:6px'});
+        dsAll.forEach(d=>{ const on=dc===d.id; sd.append(el('button',{class:'rc',style:on?'border-color:var(--cy);color:var(--cy);background:var(--cydim);font-weight:700':'',onclick:()=>trSetDestCx(j,c.uid,d.id)}, (on?'✓ ':'')+trDestNome(d))); });
+        it.append(sd); }
+      it.append(el('button',{class:'rc',onclick:()=>trRemover(j,c.uid)},'Tirar'));
+      l2.append(it); }); w.append(l2); }
   w.append(el('button',{class:'big',style:'margin-top:14px',onclick:()=>trIrFase(j,'guia')},'Seguinte: guia de transporte ›'));
   w.append(el('button',{class:'big danger',style:'margin-top:10px',onclick:()=>trCancelar(j)},'Cancelar este transporte'));
   if(!state._trStockPedido){ state._trStockPedido=true; loadStockMap().then(()=>{ if(state.view==='job') render(); }); }
@@ -4070,9 +4157,15 @@ const TR_GUIA_PADRAO = { unidade:'UN', prefixoDescricao:'Caixa de embalagem',
 function trGuiaCfg(){ const g=(state.cfg&&state.cfg.entregasANN&&state.cfg.entregasANN.guia)||{};
   return { unidade:g.unidade||TR_GUIA_PADRAO.unidade, prefixoDescricao:(g.prefixoDescricao!=null?g.prefixoDescricao:TR_GUIA_PADRAO.prefixoDescricao),
     carga:g.carga||TR_GUIA_PADRAO.carga, viatura:g.viatura||'', destinatarios:(g.destinatarios&&g.destinatarios.length)?g.destinatarios:TR_GUIA_PADRAO.destinatarios }; }
-function trDestinatario(t){ const ds=trGuiaCfg().destinatarios; let id=t.guia.dest; if(!id){ try{ id=localStorage.getItem('q_tr_dest')||''; }catch(e){} } return ds.find(d=>d.id===id)||ds[0]; }
+// qual: 0 = 1.º destino, 1 = 2.º destino (só com 2 destinos e antes de partir); sem qual = o da guia que está aberta.
+// Depois de partir, t.guia é sempre a guia da paragem em curso.
+function trDestinatario(t,qual){ const ds=trGuiaCfg().destinatarios; let id=t.guia.dest; if(!id){ try{ id=localStorage.getItem('q_tr_dest')||''; }catch(e){} }
+  const d1=ds.find(d=>d.id===id)||ds[0];
+  const q=(qual!=null)?qual:(state._trGuiaQual===1?1:0);
+  if(q===1 && trDoisDest(t) && trAntesDePartir(t)) return ds.find(d=>d.id!==d1.id)||d1;
+  return d1; }
 function trBens(j){ const g=trGuiaCfg(); const por={};
-  j.transp.caixas.forEach(c=>{ const b=(por[c.artigo]=por[c.artigo]||{artigo:c.artigo,qtd:0,series:[]}); b.qtd+=(c.tipo==='lote'?(c.qtd||0):1); if(c.tipo!=='lote'&&c.serie) b.series.push(c.serie); });
+  trCaixasDaGuia(j.transp).forEach(c=>{ const b=(por[c.artigo]=por[c.artigo]||{artigo:c.artigo,qtd:0,series:[]}); b.qtd+=(c.tipo==='lote'?(c.qtd||0):1); if(c.tipo!=='lote'&&c.serie) b.series.push(c.serie); });
   // "Caixa de embalagem Caixa para Ailerons" lia-se mal: nas caixas cujo nome já diz o que são, sem prefixo
   const linhas = Object.values(por).map(b=>{ const pre=(g.prefixoDescricao && !/^(caixa|cxs?)\b/i.test(b.artigo)) ? g.prefixoDescricao+' ' : '';
     return { descricao:(pre+b.artigo+(b.series.length?(' — séries '+b.series.join(', ')):'')).slice(0,200), qtd:b.qtd, unidade:g.unidade }; });
@@ -4122,20 +4215,20 @@ async function trColar(j, campo){
   const t=j.transp; let txt='';
   try{ if(navigator.clipboard && navigator.clipboard.readText) txt=await navigator.clipboard.readText(); }catch(e){ txt=''; }
   if(!txt || !txt.trim()){ const inp=document.getElementById(campo==='numero'?'trGuiaNum':'trGuiaAT'); if(inp) inp.focus(); toast('Não consegui ler o que copiaste — toca no campo e escolhe "Colar"','err'); return; }
-  const ex=trExtrairGuia(txt);
-  if(ex.numero||ex.codigoAT){ if(ex.numero) t.guia.numero=ex.numero; if(ex.codigoAT) t.guia.codigoAT=ex.codigoAT; }
+  const ex=trExtrairGuia(txt); const g=trGuiaAtiva(t);   // 2 destinos: a guia do separador aberto
+  if(ex.numero||ex.codigoAT){ if(ex.numero) g.numero=ex.numero; if(ex.codigoAT) g.codigoAT=ex.codigoAT; }
   else {
     const v=trLimpaGuia(txt.split(/\r?\n/)[0]);
     if(!trGuiaValida(v)){ toast('Isso não é o nº da guia. No Portal, no painel azul "Guia emitida", toca em 📋 copiar.','err'); return; }
-    t.guia[campo]=v;
+    g[campo]=v;
   }
   save(); toast('Colado','ok');
 }
 function trCampoColar(j, rotulo, id, campo){
-  const t=j.transp;
+  const t=j.transp; const g=trGuiaAtiva(t);
   return [ el('p',{class:'lbl'},rotulo),
     el('div',{style:'display:flex;gap:8px;align-items:stretch;margin-bottom:12px'},
-      el('input',{class:'search',style:'margin:0;flex:1',id,autocomplete:'off',maxlength:'40',value:t.guia[campo]||'',oninput:(e)=>{ t.guia[campo]=trLimpaGuia(e.target.value); save(); }}),
+      el('input',{class:'search',style:'margin:0;flex:1',id,autocomplete:'off',maxlength:'40',value:g[campo]||'',oninput:(e)=>{ g[campo]=trLimpaGuia(e.target.value); save(); }}),
       el('button',{class:'trcpb',onclick:()=>trColar(j,campo)},'📋 Colar')) ];
 }
 /* ---- preencher a guia campo a campo ----
@@ -4170,7 +4263,7 @@ function trCamposGuia(j){
 }
 function trRenderPassoGuia(w,j){
   const campos=trCamposGuia(j); const i=Math.max(0, Math.min(state._trPasso||0, campos.length));
-  w.append(el('p',{class:'lbl',style:'margin:2px 0 6px'},'Guia — campo a campo'));
+  const tq=j.transp; w.append(el('p',{class:'lbl',style:'margin:2px 0 6px'},'Guia — campo a campo'+((trDoisDest(tq)&&trAntesDePartir(tq))?(' · Guia '+(state._trGuiaQual===1?2:1)+' — '+trDestNome(trDestinatario(tq))):'')));
   if(i>=campos.length){
     w.append(el('div',{class:'flag',style:'background:var(--rundim);border-color:#1c4a3c;color:var(--run)'},'✓ Copiaste todos os campos. Emite a guia no Portal e volta aqui para pôr o número.'));
     w.append(el('button',{class:'big',onclick:()=>{ state._trPasso=null; render(); }},'Voltar aos dados da guia'));
@@ -4236,6 +4329,20 @@ function trRenderGuia(w,j){
   const ini=t.guia.inicioTs; const dIni=new Date(ini);
   if(state._trPasso!=null){ trRenderPassoGuia(w,j); return; }
   w.append(el('p',{class:'lbl'},'2. Guia de transporte'));
+  const dois=trDoisDest(t);
+  if(dois){
+    // 2 destinos: uma guia por destino (NIF diferentes). Um separador para cada; tudo o que está abaixo é da guia aberta.
+    const d1=trDestinatario(t,0), d2=trDestinatario(t,1), q=(state._trGuiaQual===1?1:0);
+    const okG=gg=>!!(String(gg.numero||'').trim()||String(gg.codigoAT||'').trim());
+    const nDe=d=>trNCx(t.caixas.filter(c=>trDestCx(t,c)===d.id));
+    w.append(el('div',{class:'flag',style:'border-color:#0b5cab;background:#eaf2fb;color:#0b3f74'},
+      '🔀 2 destinos = 2 guias. Faz a guia 1, põe o nº dela em baixo, e depois toca em «Guia 2» e faz a outra.'));
+    const sg=el('div',{class:'seg'});
+    [[0,d1,t.guia],[1,d2,trGuia2(t)]].forEach(([n,d,gg])=>sg.append(el('button',{class:'segbtn'+(q===n?' on':''),onclick:()=>{ state._trGuiaQual=n; state._trPasso=null; render(); window.scrollTo(0,0); }},
+      (okG(gg)?'✓ ':'')+'Guia '+(n+1)+' · '+trDestNome(d)+' ('+nDe(d)+' cx)')));
+    w.append(sg);
+    w.append(el('button',{class:'rc',style:'margin:0 0 12px',onclick:()=>trTrocarOrdem(j)},'↔️ Trocar a ordem — descarrego primeiro em '+trDestNome(d2)));
+  }
   w.append(el('div',{class:'flag'},'A guia tem de ser comunicada às Finanças ANTES de o camião sair. Abre o Portal e vai copiando daqui — o modo campo a campo é o mais rápido no tablet.'));
   // No tablet nao ha barra de favoritos: o favorito chama-se "pg" e chega-se a ele
   // escrevendo essas duas letras na barra de endereco do Chrome.
@@ -4261,10 +4368,12 @@ function trRenderGuia(w,j){
   w.append(el('div',{class:'row2',style:'margin-top:8px'},
     el('button',{class:'big ghost',onclick:async(e)=>{ const ok=await trCopiarPayload(j,null); toast(ok?'Dados desta entrega copiados':'Não consegui copiar','ok'); }},'📋 Copiar dados p/ favorito'),
     el('button',{class:'big ghost',onclick:()=>trMostrarFavorito(j)},'⭐ Ver/instalar favorito')));
-  w.append(el('p',{class:'lbl'},'Para qual ANN?'));
-  const seg=el('div',{class:'seg'});
-  g.destinatarios.forEach(d=>seg.append(el('button',{class:'segbtn'+(d.id===dest.id?' on':''),onclick:()=>{ t.guia.dest=d.id; try{ localStorage.setItem('q_tr_dest',d.id); }catch(e){} save(); render(); }}, d.curto||d.nome)));
-  w.append(seg);
+  if(!dois){
+    w.append(el('p',{class:'lbl'},'Para qual ANN?'));
+    const seg=el('div',{class:'seg'});
+    g.destinatarios.forEach(d=>seg.append(el('button',{class:'segbtn'+(d.id===dest.id?' on':''),onclick:()=>{ t.guia.dest=d.id; try{ localStorage.setItem('q_tr_dest',d.id); }catch(e){} save(); render(); }}, d.curto||d.nome)));
+    w.append(seg);
+  }
   w.append(el('p',{class:'lbl'},'Matrícula do camião'), el('input',{class:'search',id:'trViat',autocomplete:'off',autocapitalize:'characters',value:t.viatura||'',
     oninput:(e)=>{ t.viatura=e.target.value; try{ localStorage.setItem('q_tr_viatura',e.target.value); }catch(x){} save(); }, onchange:()=>render()}));
   w.append(el('button',{class:'big',style:'margin:14px 0 4px;padding:20px',onclick:()=>{ state._trPasso=0; render(); }},'▶️  Preencher a guia campo a campo'));
@@ -4287,8 +4396,13 @@ function trRenderGuia(w,j){
   w.append(el('p',{class:'muted',style:'margin:4px 0 0'},'Depois de emitir a guia: no Portal copia o nº (ou o código AT) e toca em "📋 Colar" — não é preciso escrever.'));
   w.append(...trCampoColar(j,'Nº da guia','trGuiaNum','numero'));
   w.append(...trCampoColar(j,'Código AT (se o Portal der)','trGuiaAT','codigoAT'));
-  w.append(el('div',{class:'chip',style:'margin:4px 0 12px'}, trNCaixas(j)+' caixa(s) no camião · '+(dest.curto||dest.nome)));
-  w.append(el('button',{class:'big ok',onclick:()=>{ t.guia.dest=dest.id; trPartir(j); }},'🚚  Partir para a ANN'));
+  if(dois){
+    w.append(el('div',{class:'chip',style:'margin:4px 0 12px'}, 'Esta guia: '+trNCx(trCaixasDaGuia(t))+' caixa(s) para '+(dest.curto||dest.nome)+' · no camião: '+trNCaixas(j)));
+    w.append(el('button',{class:'big ok',onclick:()=>trPartir(j)},'🚚  Partir — 1.º '+trDestNome(trDestinatario(t,0))+', depois '+trDestNome(trDestinatario(t,1))));
+  } else {
+    w.append(el('div',{class:'chip',style:'margin:4px 0 12px'}, trNCaixas(j)+' caixa(s) no camião · '+(dest.curto||dest.nome)));
+    w.append(el('button',{class:'big ok',onclick:()=>{ t.guia.dest=dest.id; trPartir(j); }},'🚚  Partir para a ANN'));
+  }
   w.append(el('button',{class:'big ghost',style:'margin-top:10px',onclick:()=>trVoltar(j,'carga')},'‹ Voltar às caixas'));
 }
 function trRenderViagem(w,j){
@@ -4298,7 +4412,7 @@ function trRenderViagem(w,j){
     el('div',{class:'ai'}, el('small',{},'Guia'), el('b',{}, t.guia.numero||t.guia.codigoAT||'—')),
     el('div',{class:'ai'}, el('small',{},'Caixas'), el('b',{}, String(trNCaixas(j)))),
     el('div',{class:'ai'}, el('small',{},'Partiu às'), el('b',{}, t.ts.partida?hhmm(t.ts.partida):'—'))));
-  w.append(el('button',{class:'big warn',style:'padding:24px;font-size:19px',onclick:()=>trChegada(j)},'🏁  Cheguei à portaria da ANN'));
+  w.append(el('button',{class:'big warn',style:'padding:24px;font-size:19px',onclick:()=>trChegada(j)},'🏁  Cheguei à portaria da ANN'+(trDoisDest(t)?(' '+trDestNome(trDestinatario(t))):'')));
   w.append(el('p',{class:'muted',style:'margin-top:10px'},'Toca quando chegares à portaria. O relógio continua a contar e a espera até à descarga fica registada.'));
 }
 function trRenderPortaria(w,j){
@@ -4379,7 +4493,9 @@ function trRenderRececao(w,j){
   w.append(el('div',{class:'trsigh',style:'margin-top:16px'}, el('b',{},'Assinatura do motorista — '+curto(((j.workers||[])[0]||{}).op||'')), el('span',{class:'chip',id:'trStMot'}, t.assinado.mot?'✓ assinado':'por assinar')));
   w.append(el('canvas',{class:'trsig',id:'trSigMot'})); w.append(el('button',{class:'back',style:'margin-top:6px',onclick:()=>trLimparAss(j,'mot')},'Limpar'));
   w.append(el('button',{class:'big ghost',style:'margin-top:16px',onclick:()=>trVerRelatorio(j)},'👁  Ver o relatório antes de enviar'));
-  const bFim=el('button',{class:'big ok',style:'margin-top:10px',onclick:()=>trConcluir(j)}, state._trAEnviar?'A preparar o relatório…':'✅  Confirmar receção e concluir'); bFim.disabled=!!state._trAEnviar;
+  const seguir=trDoisDest(t) && t.pend && (t.pend.caixas||[]).length>0;
+  const bFim=el('button',{class:'big ok',style:'margin-top:10px',onclick:()=>trConcluir(j)}, state._trAEnviar?'A preparar o relatório…':
+    (seguir?('✅  Confirmar receção e seguir para '+trDestNome(trDestPorId(t.pend.guia&&t.pend.guia.dest))):'✅  Confirmar receção e concluir')); bFim.disabled=!!state._trAEnviar;
   w.append(bFim);
   w.append(el('button',{class:'big ghost',style:'margin-top:10px',onclick:()=>trVoltar(j,'descarga')},'‹ Voltar às fotos'));
 }
@@ -4388,7 +4504,7 @@ function renderTrFeito(w){
   w.append(el('div',{style:'text-align:center;padding:26px 0 10px'},
     el('div',{style:'font-size:54px'}, r.enviado?'✅':'📥'),
     el('h2',{}, 'Transporte concluído'),
-    el('p',{class:'muted'}, r.enviado?('Relatório enviado para: '+(r.para||[]).join(', ')):'O relatório está guardado no tablet e sai sozinho assim que houver rede.'),
+    el('p',{class:'muted'}, (r.nRel>1?(r.nRel+' relatórios, um por destino. '):'')+(r.enviado?('Relatório'+(r.nRel>1?'s':'')+' enviado'+(r.nRel>1?'s':'')+' para: '+(r.para||[]).join(', ')):'O relatório está guardado no tablet e sai sozinho assim que houver rede.')),
     el('div',{class:'autoinfo',style:'justify-content:center'},
       el('div',{class:'ai'}, el('small',{},'Caixas'), el('b',{}, String(r.nCx||0))),
       el('div',{class:'ai'}, el('small',{},'Com dano'), el('b',{}, String(r.nDano||0))),
