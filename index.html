@@ -2932,7 +2932,11 @@ function startJobConfirmado(){
   // "por concluir" e alguém já começa o embalamento, a caixa não fica presa na montagem.
   if(d.modo==='Encomenda' && !ehEstr){ const fl0=fluxoDoArtigo(d.artigo);
     if(fl0) series.forEach(s=>{ const f0=faseDaOperacao(fl0,d.artigo,s,d.operacao); if(!f0) return; const iF=fl0.linha.indexOf(f0.id), conc=fasesConcluidas(d.artigo,s), h=historicoDaSerie(d.artigo,s);
-      fl0.linha.slice(0,Math.max(0,iF)).forEach(id=>{ const fd=FASE_DEF[id]; if(fd && fd.op && !conc.has(id) && h.some(x=>fd.op.test(x.op||'')))
+      // 10-12-2026: ela — «precisamos melhorar a questão das tampas». Nos KC a tampa faz-se EM PARALELO com o embalamento: começar
+      // o Embalamento (1) fechava a tampa a meio (EM2887 só com E1, EM2378 com E1+E3, EM2723 com E1-E3). A tampa dos KC nunca se fecha
+      // sozinha — só quando alguém a acaba (ou no Supervisor).
+      fl0.linha.slice(0,Math.max(0,iF)).forEach(id=>{ if(id==='tampa' && fl0.linha.includes('montb')) return;
+        const fd=FASE_DEF[id]; if(fd && fd.op && !conc.has(id) && h.some(x=>fd.op.test(x.op||'')))
         registarFase({ artigo:d.artigo, series:[s], operacao:'(concluída ao começar '+f0.nome+')', workers:[{opCurto:'AUTO'}] }, id); }); }); }
   // 21-10: voltar a começar uma caixa que estava à espera de material = o material chegou
   if(!ehEstr) series.forEach(s=>{ const e=esperaDe(d.artigo,s); if(e) registarEspera({ artigo:d.artigo, series:[s], operacao:d.operacao, workers:[{opCurto:curto(state.op.nome)}] }, e.material, true); });
