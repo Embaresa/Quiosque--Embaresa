@@ -1991,7 +1991,7 @@ function quadroVeTestes(){ return !!window.__TESTE || (((state.cfg&&state.cfg.av
 // da tarefa (folha Fases, cada série uma vez; "6*SPOILERS" = 6) e passa de dia para dia até chegar à quantidade (ou ela a tirar).
 function feitasDaTarefa(t){ const vis=new Set(); let n=0;
   fasesValidasQ().forEach(r=>{ if(String(r.Artigo||'').trim()!==t.artigo || String(r.Operacao||'')!==t.operacao || String(r.Data||'').slice(0,10)<t.dia) return;
-    if(/^(E\d+|ESTR|LIG|USO|MI|COMP|ESPERA|ESPERA-FIM|STK.)$/.test(String(r.Fase||''))) return; const s=String(r.Serie||'').trim().toUpperCase(); if(!s||vis.has(s)) return; vis.add(s); n+=parseInt((s.match(/^(\d+)\*/)||[])[1])||1; });
+    if(/^(E\d+|ESTR|LIG|USO|MI|COMP|ESPERA|ESPERA-FIM|STK.|ALERTA)$/.test(String(r.Fase||''))) return; const s=String(r.Serie||'').trim().toUpperCase(); if(!s||vis.has(s)) return; vis.add(s); n+=parseInt((s.match(/^(\d+)\*/)||[])[1])||1; });
   return n; }
 // 05-11-2026: ela — «não me aparecem trabalhos na soldadura para hoje»: a soldadura da E2-Lower Dir V3 «para a EM2628» (03-11) foi
 // planeada SEM número (a soldadura faz estruturas) e as tarefas sem número só apareciam no próprio dia. Agora passam de dia para dia
@@ -2001,7 +2001,7 @@ function semNumPendentesQ(q,id,hoje){ const lim=dstr(nowTs()-14*864e5), grupos={
   Object.keys(grupos).forEach(k=>{ const ts=grupos[k].sort((a,b)=>String(a.dia).localeCompare(String(b.dia))||String(a.id).localeCompare(String(b.id)));
     const art=k.slice(0,k.indexOf('|')), op=ts[0].operacao, vis=new Set(), feitas=[];
     fasesValidasQ().forEach(r=>{ if(artEstrutura(r.Artigo).toLowerCase()!==art || String(r.Operacao||'')!==op) return;
-      if(/^(E\d+|ESTR|LIG|USO|MI|COMP|ESPERA|ESPERA-FIM|STK.)$/.test(String(r.Fase||''))) return;
+      if(/^(E\d+|ESTR|LIG|USO|MI|COMP|ESPERA|ESPERA-FIM|STK.|ALERTA)$/.test(String(r.Fase||''))) return;
       const s=String(r.Serie||'').trim().toUpperCase(); if(!s||vis.has(s)) return; vis.add(s); feitas.push(String(r.Data||'').slice(0,10)); });
     const livre=ts.map(()=>true); feitas.sort().forEach(d=>{ const i=ts.findIndex((t,j)=>livre[j] && t.dia<=d); if(i>=0) livre[i]=false; });
     ts.forEach((t,j)=>{ if(livre[j]) out.push(t); }); });
@@ -2050,7 +2050,7 @@ function entregasDoQuadro(){ const hoje=dstr(nowTs()), lim=dstr(nowTs()-14*864e5
 const rkOpQ=o=>/embal/i.test(o)?3:/montag/i.test(o)?2:/soldad/i.test(o)?1:0;
 function jaMaisAFrenteQ(t){ const rk=rkOpQ(String(t.operacao||'')); if(!rk || !t.serie) return false; const s=String(t.serie).trim().toUpperCase(), a=String(t.artigo||'').trim().toLowerCase();
   return fasesValidasQ().some(r=>String(r.Serie||'').trim().toUpperCase()===s && String(r.Artigo||'').trim().toLowerCase()===a
-    && rkOpQ(String(r.Operacao||''))>rk && !/^(STK.|ESTR|LIG|USO|MI|COMP|ESPERA|ESPERA-FIM)$/.test(String(r.Fase||''))); }
+    && rkOpQ(String(r.Operacao||''))>rk && !/^(STK.|ESTR|LIG|USO|MI|COMP|ESPERA|ESPERA-FIM|ALERTA)$/.test(String(r.Fase||''))); }
 // 05-11-2026: ela — «eu só planeio uma vez; a caixa só desaparece da montagem depois da tampa concluída» → no KC a tarefa da montagem
 // fica no plano até a caixa E a tampa estarem concluídas (mesmo que o embalamento já tenha começado: é feito em paralelo).
 function kcTampaArt(a){ const fl=fluxoDoArtigo(a); return !!(fl && fl.linha.includes('tampa') && fl.linha.includes('montb')); }
